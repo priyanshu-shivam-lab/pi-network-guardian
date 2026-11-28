@@ -64,16 +64,34 @@ function readAll() {
     }
 }
 
+// Which timeline row an event sets the state of, or null for one-off events.
+// History only records changes, so the latest such event is the row's current state.
+function stateKey(ev) {
+    if (ev.type === 'monitor-start') return 'power';
+    if (ev.type === 'gateway') return 'gateway';
+    if (ev.type === 'server-status' || ev.type === 'server-removed') return 'srv:' + ev.id;
+    return null;
+}
+
+// Drop events older than the retention window, but keep the latest state event
+// per row from before the cutoff. Without it, a quiet week (nothing changed)
+// would prune everything and the timeline would show no history at all.
 function prune() {
     const cutoff = Date.now() - RETENTION_MS;
     const all = readAll();
-    const kept = all.filter(ev => ev.ts >= cutoff);
+    const baseline = new Map(); // state key -> latest event before the cutoff
+    for (const ev of all) {
+        const key = ev.ts < cutoff && stateKey(ev);
+        if (key) baseline.set(key, ev);
+    }
+    const keep = new Set([...baseline.values()].filter(ev => ev.type !== 'server-removed'));
+    const kept = all.filter(ev => ev.ts >= cutoff || keep.has(ev));
     if (kept.length === all.length) return;
     try {
         const tmp = HISTORY_FILE + '.tmp';
         fs.writeFileSync(tmp, kept.map(ev => JSON.stringify(ev)).join('\n') + (kept.length ? '\n' : ''), 'utf8');
         fs.renameSync(tmp, HISTORY_FILE);
-        console.log(`[HISTORY] Pruned ${all.length - kept.length} event(s) older than 7 days.`);
+        console.log(`[HISTORY] Pruned ${all.length - kept.length} event(s) older than 7 days (kept ${keep.size} as baseline state).`);
     } catch (err) {
         console.error('[HISTORY] Failed to prune history:', err.message);
     }
@@ -169,6 +187,7 @@ module.exports = {
     start,
     record,
     readAll,
+    prune,
     clockReady,
     wallFromMono,
     markCleanStop,
